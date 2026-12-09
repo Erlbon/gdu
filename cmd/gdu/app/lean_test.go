@@ -80,9 +80,11 @@ func TestLeanExportWalks(t *testing.T) {
 func TestIanitorIsTheLeanExport(t *testing.T) {
 	root := leanTestDir(t)
 	outFile := filepath.Join(t.TempDir(), "ianitor.json")
+	// the Ianitor GUI passes -n and -p as well, so they must stay accepted
 	_, err := runApp(&Flags{
 		LogFile: "/dev/null", OutputFile: outFile, Ianitor: true, Mft: mftOff,
 		IgnoreDirs: []string{filepath.Join(root, "ignored")}, MinDirSize: "0",
+		NonInteractive: true, NoProgress: true,
 	}, []string{root}, false, testdev.DevicesInfoGetterMock{})
 	require.NoError(t, err)
 	content, err := os.ReadFile(outFile)
