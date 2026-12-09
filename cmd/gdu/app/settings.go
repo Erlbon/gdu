@@ -84,6 +84,9 @@ func (a *App) validate(paths []string) error {
 	if err := a.checkReadFromStorage(); err != nil {
 		return err
 	}
+	if err := a.checkLean(paths); err != nil {
+		return err
+	}
 	if len(paths) > 1 {
 		return a.checkMultiPathSupport()
 	}
