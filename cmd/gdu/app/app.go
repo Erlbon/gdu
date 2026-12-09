@@ -113,6 +113,13 @@ type Flags struct {
 	// Cleanup holds user rules and exclusions for the web UI's cleanup
 	// projections.
 	Cleanup CleanupConfig `yaml:"cleanup"`
+
+	// Lean exports a lean tree: every folder with its totals, the files
+	// below MinFileSize lumped into one entry per folder. Mft says whether
+	// it is read from the NTFS file table: auto, on or off.
+	Lean        bool   `yaml:"lean"`
+	Mft         string `yaml:"mft"`
+	MinFileSize string `yaml:"min-file-size"`
 }
 
 // WebConfig defines the web UI options that can be set from the config file.
@@ -255,6 +262,10 @@ func (a *App) Run() (err error) {
 		return err
 	}
 	slog.Info("settings", "settings", settings)
+
+	if a.Flags.Lean {
+		return a.runLean(paths, &settings)
+	}
 
 	front := a.frontend()
 	analyzer, err := a.analyzer(front, &settings)
