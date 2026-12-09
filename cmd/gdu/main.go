@@ -25,6 +25,16 @@ const (
 	selfUpdateTimeout = 5 * time.Minute
 )
 
+// defaultIgnoreDirs are the directories left out unless --ignore-dirs says
+// otherwise: the virtual filesystems of a Unix system. Windows has none, and
+// there /dev would be read as C:\dev, leaving out a real folder of that name.
+func defaultIgnoreDirs(goos string) []string {
+	if goos == osWindows {
+		return []string{}
+	}
+	return []string{"/proc", "/dev", "/sys", "/run"}
+}
+
 var (
 	af        *app.Flags
 	configErr error
@@ -65,7 +75,7 @@ func init() {
 	flags.StringSliceVarP(&af.TypeFilter, "type", "T", []string{}, "File types to include (e.g., --type yaml,json)")
 	flags.StringSliceVarP(&af.ExcludeTypeFilter, "exclude-type", "E", []string{}, "File types to exclude (e.g., --exclude-type yaml,json)")
 	flags.Int64Var(&af.MinSize, "min-size", 0, "Ignore files smaller than this size in bytes and directories without matches")
-	flags.StringSliceVarP(&af.IgnoreDirs, "ignore-dirs", "i", []string{"/proc", "/dev", "/sys", "/run"},
+	flags.StringSliceVarP(&af.IgnoreDirs, "ignore-dirs", "i", defaultIgnoreDirs(runtime.GOOS),
 		"Paths to ignore (separated by comma). Can be absolute or relative to current directory")
 	flags.StringSliceVarP(&af.IgnoreDirPatterns, "ignore-dirs-pattern", "I", []string{},
 		"Path patterns to ignore (separated by comma)")
@@ -86,6 +96,21 @@ func init() {
 		&af.ExclusiveSize, "exclusive-size", false,
 		"Linux and macOS only: report file usage as the bytes not shared with other files (reflinks, APFS clones), i.e. what deleting them frees",
 	)
+	flags.BoolVar(&af.Lean, "lean", false,
+		"With --output-file: export a lean tree, every folder with its totals but only the files of at least"+
+			" --min-file-size and the folders of at least --min-dir-size by name, the smaller ones lumped into"+
+			" one entry per folder, and the disk usage by file type")
+	flags.BoolVar(&af.Ianitor, "ianitor", false,
+		"With --output-file: the lean export Ianitor's disk space GUI reads (--lean --mft auto"+
+			" --min-file-size 1M --min-dir-size 1M, file types in the meta)")
+	flags.StringVar(&af.Mft, "mft", "auto",
+		"With --lean on Windows: read the NTFS file table instead of walking the folders"+
+			" (auto: when it can, which needs administrator rights; on: always, or fail; off: never)")
+	flags.StringVar(&af.MinFileSize, "min-file-size", "1M",
+		"With --lean: the size from which a file keeps an entry of its own (e.g. 1M, 512K, 1048576)")
+	flags.StringVar(&af.MinDirSize, "min-dir-size", "1M",
+		"With --lean: the size from which a folder keeps an entry of its own; a smaller one goes into"+
+			" the lump of its parent (0 keeps every folder)")
 	flags.BoolVarP(&af.NoCross, "no-cross", "x", false, "Do not cross filesystem boundaries")
 	flags.BoolVar(&af.Profiling, "enable-profiling", false, "Enable collection of profiling data and provide it on http://localhost:6060/debug/pprof/")
 
