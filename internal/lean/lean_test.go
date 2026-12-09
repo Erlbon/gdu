@@ -183,11 +183,20 @@ func TestWalk(t *testing.T) {
 	}
 
 	ignore := func(name, _ string) bool { return name == "skipped" }
-	d, err := lean.Walk(root, lean.Options{MinFileSize: mib}, ignore)
+	types := lean.NewTypes()
+	d, err := lean.Walk(root, lean.Options{MinFileSize: mib}, ignore, types)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lean.Finish(d)
+
+	gotTypes := map[string]int64{}
+	for _, tt := range types.Top(50) {
+		gotTypes[tt.Ext] = tt.Count
+	}
+	if len(gotTypes) != 2 || gotTypes[".bin"] != 2 || gotTypes[".txt"] != 2 {
+		t.Errorf("types %v, want .bin 2 and .txt 2 (the ignored folder left out)", gotTypes)
+	}
 
 	if d.Asize != 2*mib+10+20+mib || d.Count != 4 {
 		t.Errorf("asize %d count %d", d.Asize, d.Count)
@@ -209,7 +218,7 @@ func TestWalk(t *testing.T) {
 }
 
 func TestWalkMissingRoot(t *testing.T) {
-	if _, err := lean.Walk(filepath.Join(t.TempDir(), "missing"), lean.Options{}, nil); err == nil {
+	if _, err := lean.Walk(filepath.Join(t.TempDir(), "missing"), lean.Options{}, nil, nil); err == nil {
 		t.Error("a missing root was walked")
 	}
 }

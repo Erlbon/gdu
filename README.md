@@ -65,12 +65,14 @@ Flags:
   -G, --ignore-from-gitignore string   Read directories to ignore from file with .gitignore-style patterns
   -f, --input-file string              Import analysis from JSON file
       --interactive                    Force interactive mode even when output is not a TTY
-      --lean                           With --output-file: export a lean tree, every folder with its totals but only the files of at least --min-file-size by name, the smaller ones lumped into one entry per folder
+      --ianitor                        With --output-file: the lean export Ianitor's disk space GUI reads (--lean --mft auto --min-file-size 1M --min-dir-size 1M, file types in the meta)
+      --lean                           With --output-file: export a lean tree, every folder with its totals but only the files of at least --min-file-size and the folders of at least --min-dir-size by name, the smaller ones lumped into one entry per folder, and the disk usage by file type
   -l, --log-file string                Path to a logfile (default "/dev/null")
       --max-age string                 Include files with mtime no older than DURATION (e.g., 7d, 2h30m, 1y2mo)
   -m, --max-cores int                  Set max cores that Gdu will use, at most 8; 0 leaves it to Go, which follows container limits
       --mft string                     With --lean on Windows: read the NTFS file table instead of walking the folders (auto: when it can, which needs administrator rights; on: always, or fail; off: never) (default "auto")
       --min-age string                 Include files with mtime at least DURATION old (e.g., 30d, 1w)
+      --min-dir-size string            With --lean: the size from which a folder keeps an entry of its own; a smaller one goes into the lump of its parent (0 keeps every folder) (default "1M")
       --min-file-size string           With --lean: the size from which a file keeps an entry of its own (e.g. 1M, 512K, 1048576) (default "1M")
       --min-size int                   Ignore files smaller than this size in bytes and directories without matches
       --mouse                          Use mouse

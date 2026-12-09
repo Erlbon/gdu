@@ -64,12 +64,36 @@ func TestLeanExportWalks(t *testing.T) {
 		assert.Equal(t, float64(3), header["count"], "mode %q", mode)
 		lump := top[1].(map[string]any)
 		assert.Equal(t, true, lump["ianitor_lump"])
-		assert.Equal(t, float64(1), lump["count"], "a.txt; b.txt is in sub")
+		// a.txt, and b.txt as the folder sub is below --min-dir-size
+		assert.Equal(t, float64(2), lump["count"])
+		assert.Len(t, top, 3, "header, lump and big.bin; sub folded")
+		types := meta["ianitor_types"].(map[string]any)
+		assert.Equal(t, []any{float64(2 << 20), float64(1)}, types[".bin"])
+		assert.Equal(t, float64(2), types[".txt"].([]any)[1])
 
 		dir, err := analyze.ReadAnalysis(bytes.NewReader(content))
 		require.NoError(t, err)
 		assert.Equal(t, int64(2<<20+30), dir.GetSize(), "mode %q", mode)
 	}
+}
+
+func TestIanitorIsTheLeanExport(t *testing.T) {
+	root := leanTestDir(t)
+	outFile := filepath.Join(t.TempDir(), "ianitor.json")
+	_, err := runApp(&Flags{
+		LogFile: "/dev/null", OutputFile: outFile, Ianitor: true, Mft: mftOff,
+		IgnoreDirs: []string{filepath.Join(root, "ignored")}, MinDirSize: "0",
+	}, []string{root}, false, testdev.DevicesInfoGetterMock{})
+	require.NoError(t, err)
+	content, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var report []any
+	require.NoError(t, json.Unmarshal(content, &report))
+	meta := report[2].(map[string]any)
+	assert.Contains(t, meta, "ianitor_types")
+	top := report[3].([]any)
+	// --min-dir-size 0 keeps the folder sub
+	assert.Len(t, top, 4, "header, lump, big.bin and sub")
 }
 
 func TestLeanFlagsAreChecked(t *testing.T) {
@@ -80,6 +104,9 @@ func TestLeanFlagsAreChecked(t *testing.T) {
 		"bad mft value":    {Lean: true, OutputFile: out, Mft: "maybe"},
 		"mft on, not lean": {Mft: mftOn, OutputFile: out},
 		"bad size":         {Lean: true, OutputFile: out, MinFileSize: "lots"},
+		"bad dir size":     {Lean: true, OutputFile: out, MinDirSize: "-3"},
+		"ianitor, no file": {Ianitor: true},
+		"ianitor, --depth": {Ianitor: true, OutputFile: out, Depth: 2},
 		"with --top":       {Lean: true, OutputFile: out, Top: 5},
 		"with --type":      {Lean: true, OutputFile: out, TypeFilter: []string{"txt"}},
 	} {

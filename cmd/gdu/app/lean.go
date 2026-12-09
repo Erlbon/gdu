@@ -23,6 +23,10 @@ const (
 	mftOff  = "off"
 )
 
+// leanTypes is how many extensions the meta of a lean export names; the
+// rest are added up under "*".
+const leanTypes = 50
+
 // leanConflicts are the flags a lean export does not honour; it refuses them
 // rather than leaving them out silently.
 var leanConflicts = []struct {
@@ -48,7 +52,22 @@ var leanConflicts = []struct {
 	{"--archive-browsing", func(f *Flags) bool { return f.ArchiveBrowsing }},
 }
 
-// checkLean validates --lean, --mft and --min-file-size.
+// leanMode reports whether the run exports a lean tree: --lean, or
+// --ianitor, the same with the settings Ianitor's disk space GUI relies on.
+func (f *Flags) leanMode() bool {
+	return f.Lean || f.Ianitor
+}
+
+// leanFlag names the flag that asked for the lean export, for messages.
+func (f *Flags) leanFlag() string {
+	if f.Ianitor {
+		return "--ianitor"
+	}
+	return "--lean"
+}
+
+// checkLean validates --lean, --ianitor, --mft, --min-file-size and
+// --min-dir-size.
 func (a *App) checkLean(paths []string) error {
 	f := a.Flags
 	switch f.Mft {
@@ -56,38 +75,57 @@ func (a *App) checkLean(paths []string) error {
 	default:
 		return fmt.Errorf("--mft must be auto, on or off, not %q", f.Mft)
 	}
-	if !f.Lean {
+	if !f.leanMode() {
 		if f.Mft == mftOn {
 			return errors.New("--mft on needs --lean")
 		}
 		return nil
 	}
 	if f.OutputFile == "" {
-		return errors.New("--lean needs --output-file")
+		return fmt.Errorf("%s needs --output-file", f.leanFlag())
 	}
 	if len(paths) != 1 {
-		return errors.New("--lean scans exactly one directory")
+		return fmt.Errorf("%s scans exactly one directory", f.leanFlag())
 	}
 	if _, err := a.leanOptions(); err != nil {
 		return err
 	}
 	for _, c := range leanConflicts {
 		if c.set(f) {
-			return fmt.Errorf("--lean and %s cannot be used at once", c.flag)
+			return fmt.Errorf("%s and %s cannot be used at once", f.leanFlag(), c.flag)
 		}
 	}
 	return nil
 }
 
-func (a *App) leanOptions() (lean.Options, error) {
-	if a.Flags.MinFileSize == "" {
-		return lean.Options{MinFileSize: lean.DefaultMinFileSize}, nil
-	}
-	size, err := lean.ParseSize(a.Flags.MinFileSize)
+// leanSettings are the thresholds of a lean export.
+type leanSettings struct {
+	files      lean.Options
+	minDirSize int64
+}
+
+func (a *App) leanOptions() (leanSettings, error) {
+	files, err := parseLeanSize("--min-file-size", a.Flags.MinFileSize)
 	if err != nil {
-		return lean.Options{}, fmt.Errorf("--min-file-size: %w", err)
+		return leanSettings{}, err
 	}
-	return lean.Options{MinFileSize: size}, nil
+	dirs, err := parseLeanSize("--min-dir-size", a.Flags.MinDirSize)
+	if err != nil {
+		return leanSettings{}, err
+	}
+	return leanSettings{files: lean.Options{MinFileSize: files}, minDirSize: dirs}, nil
+}
+
+// parseLeanSize reads the size of flag; empty is lean.DefaultMinFileSize.
+func parseLeanSize(flag, value string) (int64, error) {
+	if value == "" {
+		return lean.DefaultMinFileSize, nil
+	}
+	size, err := lean.ParseSize(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", flag, err)
+	}
+	return size, nil
 }
 
 // runLean scans the one path into a lean tree and writes it to the output
@@ -111,15 +149,18 @@ func (a *App) runLean(paths []string, s *config.Settings) error {
 	}
 
 	started := time.Now()
-	root, source, err := scanLean(path, a.Flags.Mft, opts, s)
+	root, types, source, err := scanLean(path, a.Flags.Mft, opts.files, s)
 	if err != nil {
 		return fmt.Errorf("scanning dir: %w", err)
 	}
 	lean.Finish(root)
-	slog.Info("lean scan done", "source", source, "took", time.Since(started), "files", root.Count)
+	lean.Fold(root, opts.minDirSize)
+	slog.Info("lean scan done", "source", source, "took", time.Since(started),
+		"files", root.Count, "entries", lean.Entries(root))
 
 	err = lean.WriteJSON(output, root, path, lean.Header{
 		Progver: build.Version, Timestamp: time.Now().Unix(), Source: source,
+		Types: types.Top(leanTypes),
 	})
 	if file != nil {
 		err = errors.Join(err, file.Close())
@@ -128,41 +169,46 @@ func (a *App) runLean(paths []string, s *config.Settings) error {
 }
 
 // scanLean scans path with the file table where mode allows and it can be
-// read, and otherwise with the folder walk. It returns the tree and which
-// of the two it used.
-func scanLean(path, mode string, opts lean.Options, s *config.Settings) (*lean.Dir, string, error) {
+// read, and otherwise with the folder walk. It returns the tree, the files
+// counted by extension, and which of the two scans it used.
+func scanLean(path, mode string, opts lean.Options, s *config.Settings) (*lean.Dir, *lean.Types, string, error) {
 	if mode != mftOff {
-		root, err := scanMft(path, opts, s)
+		root, types, err := scanMft(path, opts, s)
 		if err == nil {
-			return root, "mft", nil
+			return root, types, "mft", nil
 		}
 		if mode == mftOn {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 		slog.Info("file table not read, walking the folders", "reason", err)
 	}
 	ignore := common.NewUI(nil, s).CreateIgnoreFunc()
-	root, err := lean.Walk(path, opts, lean.IgnoreDir(ignore))
-	return root, "walk", err
+	types := lean.NewTypes()
+	root, err := lean.Walk(path, opts, lean.IgnoreDir(ignore), types)
+	return root, types, "walk", err
 }
 
 // scanMft reads the file table of the volume holding path and returns the
-// tree below path, without the directories the settings leave out.
-func scanMft(path string, opts lean.Options, s *config.Settings) (*lean.Dir, error) {
+// tree below path, without the directories the settings leave out, and its
+// files counted by extension.
+func scanMft(path string, opts lean.Options, s *config.Settings) (*lean.Dir, *lean.Types, error) {
 	vol, err := mft.OpenVolume(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	tree, err := mft.Scan(vol, opts)
-	if closeErr := vol.Close(); err == nil && closeErr != nil {
-		slog.Warn("closing the volume", "err", closeErr)
-	}
+	defer func() {
+		if err := vol.Close(); err != nil {
+			slog.Warn("closing the volume", "err", err)
+		}
+	}()
+	types := lean.NewTypes()
+	tree, err := mft.Scan(vol, opts, types)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	root := mft.Find(tree.Root, vol.Rel)
 	if root == nil {
-		return nil, fmt.Errorf("%s is not in the file table of %s", path, vol.MountPath)
+		return nil, nil, fmt.Errorf("%s is not in the file table of %s", path, vol.MountPath)
 	}
 	root.Name = filepath.Base(path)
 
@@ -172,7 +218,8 @@ func scanMft(path string, opts lean.Options, s *config.Settings) (*lean.Dir, err
 	scan.Scan.IgnoreOtherFilesystems = false
 	ignore := common.NewUI(nil, &scan).CreateIgnoreFunc()
 	pruneIgnored(root, path, ignore)
-	return root, nil
+	tree.CountTypes(root)
+	return root, types, nil
 }
 
 // pruneIgnored drops the directories below d, at path, that ignore leaves

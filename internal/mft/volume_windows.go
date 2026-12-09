@@ -102,14 +102,32 @@ func openDevice(mount string) (windows.Handle, error) {
 	if err != nil {
 		return windows.InvalidHandle, err
 	}
-	return windows.CreateFile(devicePtr, windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, 0, 0)
+	// Unbuffered: the table is read once, straight from the disk, and
+	// does not push gigabytes through the file cache; a cold start, as on
+	// a rescue stick, is then no slower than any other.
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
+	h, err := windows.CreateFile(devicePtr, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_NO_BUFFERING, 0)
+	if err == nil {
+		return h, nil
+	}
+	return windows.CreateFile(devicePtr, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, 0, 0)
 }
 
 // ReadAt reads the volume from off, which must be a whole number of
-// sectors, as must len(p).
+// sectors, as must len(p). The volume is read unbuffered, which needs a
+// buffer aligned in memory: p is read through one when it is not.
 func (v *Volume) ReadAt(p []byte, off int64) (int, error) {
+	if len(p) > 0 && !isAligned(p) {
+		buf := alignedBuffer(len(p))
+		n, err := v.readAt(buf, off)
+		copy(p, buf[:n])
+		return n, err
+	}
+	return v.readAt(p, off)
+}
+
+func (v *Volume) readAt(p []byte, off int64) (int, error) {
 	total := 0
 	for total < len(p) {
 		at := off + int64(total)
