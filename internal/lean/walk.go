@@ -12,23 +12,33 @@ type IgnoreDir func(name, path string) bool
 
 // Walk scans the directory at root with the ordinary folder walk, several
 // directories at once, and returns its lean tree, not yet finished (see
-// Finish). Symbolic links and junctions are counted as the links they are,
+// Finish). Every file is also counted by extension into types, when it is
+// not nil. Symbolic links and junctions are counted as the links they are,
 // never followed. A directory that cannot be read is kept with ReadError
 // set; only when root itself cannot be read does Walk fail.
-func Walk(root string, opts Options, ignore IgnoreDir) (*Dir, error) {
+func Walk(root string, opts Options, ignore IgnoreDir, types *Types) (*Dir, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil && len(entries) == 0 {
 		return nil, err
 	}
+	limit := 4 * runtime.GOMAXPROCS(0)
 	w := &walker{
-		opts:   opts,
-		ignore: ignore,
-		sem:    make(chan struct{}, 4*runtime.GOMAXPROCS(0)),
-		links:  newLinkSet(),
+		opts:     opts,
+		ignore:   ignore,
+		sem:      make(chan struct{}, limit),
+		links:    newLinkSet(),
+		counting: types != nil,
+		free:     make(chan *Types, limit+1),
 	}
 	top := &Dir{Name: filepath.Base(root), ReadError: err != nil}
-	w.fill(top, root, entries)
+	first := w.counter()
+	w.fill(top, root, entries, first)
 	w.wg.Wait()
+	if types != nil {
+		for _, t := range w.counters {
+			types.Merge(t)
+		}
+	}
 	return top, nil
 }
 
@@ -38,21 +48,46 @@ type walker struct {
 	sem    chan struct{}
 	wg     sync.WaitGroup
 	links  *linkSet
+
+	// the type counts: one per goroutine walking at a time, handed from
+	// goroutine to goroutine through free, and merged when all are done
+	counting bool
+	free     chan *Types
+	mu       sync.Mutex
+	counters []*Types
+}
+
+// counter returns a type count no other goroutine is using, nil when the
+// walk counts no types.
+func (w *walker) counter() *Types {
+	if !w.counting {
+		return nil
+	}
+	select {
+	case t := <-w.free:
+		return t
+	default:
+	}
+	t := NewTypes()
+	w.mu.Lock()
+	w.counters = append(w.counters, t)
+	w.mu.Unlock()
+	return t
 }
 
 // walk reads the directory at path into d.
-func (w *walker) walk(d *Dir, path string) {
+func (w *walker) walk(d *Dir, path string, types *Types) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		d.ReadError = true
 	}
-	w.fill(d, path, entries)
+	w.fill(d, path, entries, types)
 }
 
 // fill counts entries, the entries of d at path, and walks its directories:
 // in a goroutine of their own while fewer than the limit run, otherwise
 // here.
-func (w *walker) fill(d *Dir, path string, entries []os.DirEntry) {
+func (w *walker) fill(d *Dir, path string, entries []os.DirEntry, types *Types) {
 	var subdirs []string
 	for _, e := range entries {
 		name := e.Name()
@@ -75,16 +110,23 @@ func (w *walker) fill(d *Dir, path string, entries []os.DirEntry) {
 			continue
 		}
 		d.Add(w.opts, e.Name, asize, dsize)
+		if types != nil {
+			types.AddName(name, dsize)
+		}
 	}
 	for i, sub := range d.Dirs {
 		select {
 		case w.sem <- struct{}{}:
 			w.wg.Go(func() {
-				w.walk(sub, subdirs[i])
+				t := w.counter()
+				w.walk(sub, subdirs[i], t)
+				if t != nil {
+					w.free <- t
+				}
 				<-w.sem
 			})
 		default:
-			w.walk(sub, subdirs[i])
+			w.walk(sub, subdirs[i], types)
 		}
 	}
 }

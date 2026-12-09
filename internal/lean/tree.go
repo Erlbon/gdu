@@ -67,7 +67,20 @@ type Dir struct {
 	// the directory's own record has been read
 	parentRef uint32
 	seen      bool
+	kept      bool
 }
+
+// MarkKept marks d and every directory below it as part of the tree written,
+// see Kept.
+func MarkKept(d *Dir) {
+	d.kept = true
+	for _, sub := range d.Dirs {
+		MarkKept(sub)
+	}
+}
+
+// Kept reports whether MarkKept marked d.
+func Kept(d *Dir) bool { return d.kept }
 
 // MarkSeen records, for package mft, what the directory's own record says: its name and the
 // record of its parent.
@@ -92,6 +105,43 @@ func (d *Dir) Add(opts Options, name func() string, asize, dsize int64) {
 	d.Small.Asize += asize
 	d.Small.Dsize += dsize
 	d.Small.Count++
+}
+
+// Fold puts every directory below d smaller than minDirSize (apparent or on
+// disk, whichever is larger) into the lump of its parent, with all it
+// holds, so it is no entry of its own. The totals of the directories kept
+// stay exact. It runs after Finish; d itself is always kept. 0 keeps every
+// directory.
+func Fold(d *Dir, minDirSize int64) {
+	if minDirSize <= 0 {
+		return
+	}
+	kept := d.Dirs[:0]
+	for _, sub := range d.Dirs {
+		if max(sub.Asize, sub.Dsize) < minDirSize {
+			d.Small.Asize += sub.Asize
+			d.Small.Dsize += sub.Dsize
+			d.Small.Count += sub.Count
+			continue
+		}
+		Fold(sub, minDirSize)
+		kept = append(kept, sub)
+	}
+	clear(d.Dirs[len(kept):])
+	d.Dirs = kept
+}
+
+// Entries is the number of entries the JSON of d holds: its directories,
+// files and lumps, d included.
+func Entries(d *Dir) int64 {
+	n := 1 + int64(len(d.Files))
+	if d.Small.Count > 0 {
+		n++
+	}
+	for _, sub := range d.Dirs {
+		n += Entries(sub)
+	}
+	return n
 }
 
 // Finish adds up the totals of d and everything below it, and sorts the

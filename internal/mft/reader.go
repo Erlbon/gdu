@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"unsafe"
 )
 
 // chunkBytes is how much of the $MFT is read at once; a variable so the
@@ -130,7 +131,7 @@ func (r *Reader) ReadAll(fn func(rec *Record)) error {
 
 	free := make(chan []byte, buffers)
 	for range buffers {
-		free <- make([]byte, size)
+		free <- alignedBuffer(size)
 	}
 	full := make(chan chunk, buffers)
 	done := make(chan struct{})
@@ -243,6 +244,25 @@ func (r *Reader) readAligned(offset int64, dest []byte) error {
 	}
 	copy(dest, tmp[offset-start:])
 	return nil
+}
+
+// ioAlign is the alignment in memory an unbuffered volume read needs: a
+// page, which is a whole number of sectors on every disk.
+const ioAlign = 4096
+
+// alignedBuffer returns n bytes starting on an ioAlign boundary. Go does not
+// move what it allocates, so the alignment holds.
+func alignedBuffer(n int) []byte {
+	b := make([]byte, n+ioAlign)
+	off := 0
+	if rem := int(uintptr(unsafe.Pointer(unsafe.SliceData(b))) % ioAlign); rem != 0 {
+		off = ioAlign - rem
+	}
+	return b[off : off+n : off+n]
+}
+
+func isAligned(p []byte) bool {
+	return uintptr(unsafe.Pointer(unsafe.SliceData(p)))%ioAlign == 0
 }
 
 func (r *Reader) readFull(dest []byte, offset int64) error {

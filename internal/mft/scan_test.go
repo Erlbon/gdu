@@ -75,12 +75,62 @@ func testVolume() []record {
 
 func scanTest(t *testing.T, splitMft bool, opts lean.Options) *Tree {
 	t.Helper()
-	tree, err := Scan(bytes.NewReader(buildImage(testVolume(), splitMft)), opts)
+	tree, _ := scanTypes(t, splitMft, opts)
+	return tree
+}
+
+func scanTypes(t *testing.T, splitMft bool, opts lean.Options) (*Tree, map[string]lean.TypeTotal) {
+	t.Helper()
+	types := lean.NewTypes()
+	tree, err := Scan(bytes.NewReader(buildImage(testVolume(), splitMft)), opts, types)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
+	tree.CountTypes(tree.Root)
 	lean.Finish(tree.Root)
-	return tree
+	return tree, typeMap(types)
+}
+
+func typeMap(types *lean.Types) map[string]lean.TypeTotal {
+	m := map[string]lean.TypeTotal{}
+	for _, tt := range types.Top(50) {
+		m[tt.Ext] = tt
+	}
+	return m
+}
+
+func TestScanCountsTypes(t *testing.T) {
+	_, types := scanTypes(t, false, lean.Options{MinFileSize: mib})
+	want := map[string]lean.TypeTotal{
+		".bin": {Ext: ".bin", Dsize: 3*mib + 4*kib + 2*mib, Count: 2},
+		".vhd": {Ext: ".vhd", Dsize: mib, Count: 1},
+		".dat": {Ext: ".dat", Dsize: 512 * kib, Count: 1},
+		".txt": {Ext: ".txt", Dsize: 0, Count: 1},
+		"":     {Ext: "", Dsize: 0, Count: 1},
+	}
+	if len(types) != len(want) {
+		t.Errorf("types %v, want %v", types, want)
+	}
+	for k, v := range want {
+		if types[k] != v {
+			t.Errorf("type %q: %+v, want %+v", k, types[k], v)
+		}
+	}
+}
+
+func TestCountTypesOfAPart(t *testing.T) {
+	types := lean.NewTypes()
+	tree, err := Scan(bytes.NewReader(buildImage(testVolume(), true)), lean.Options{MinFileSize: mib}, types)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.CountTypes(Find(tree.Root, "Users"))
+	got := typeMap(types)
+	// big.bin, small.txt and link1 in erlend, comp.dat in Users; not the
+	// files of the root
+	if len(got) != 4 || got[".bin"].Count != 1 || got[".dat"].Count != 1 || got[".txt"].Count != 1 || got[""].Count != 1 {
+		t.Errorf("types of Users %v", got)
+	}
 }
 
 func fileNames(d *lean.Dir) []string {
@@ -169,10 +219,10 @@ func TestFindMissing(t *testing.T) {
 func TestNotNTFS(t *testing.T) {
 	img := buildImage(testVolume(), false)
 	copy(img[3:], "EXFAT   ")
-	if _, err := Scan(bytes.NewReader(img), lean.Options{}); !errors.Is(err, errNotNTFS) {
+	if _, err := Scan(bytes.NewReader(img), lean.Options{}, nil); !errors.Is(err, errNotNTFS) {
 		t.Errorf("got %v, want %v", err, errNotNTFS)
 	}
-	if _, err := Scan(bytes.NewReader(make([]byte, 100)), lean.Options{}); !errors.Is(err, errNotNTFS) {
+	if _, err := Scan(bytes.NewReader(make([]byte, 100)), lean.Options{}, nil); !errors.Is(err, errNotNTFS) {
 		t.Errorf("short volume: got %v, want %v", err, errNotNTFS)
 	}
 }
@@ -182,7 +232,7 @@ func TestDamagedMftRecord(t *testing.T) {
 	// break the fixup of the $MFT's own record
 	phys := testMftRuns[0][0] * testCluster
 	img[phys+testSector-1] ^= 0xFF
-	if _, err := Scan(bytes.NewReader(img), lean.Options{}); err == nil {
+	if _, err := Scan(bytes.NewReader(img), lean.Options{}, nil); err == nil {
 		t.Error("a damaged $MFT record was read")
 	}
 }
@@ -211,6 +261,15 @@ func TestDecodeName(t *testing.T) {
 	// an unpaired surrogate becomes U+FFFD
 	if got := decodeName([]byte{0x00, 0xD8, 'a', 0}); got != "�a" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestAlignedBuffer(t *testing.T) {
+	for _, n := range []int{1, 512, 4096, 8 << 20} {
+		b := alignedBuffer(n)
+		if len(b) != n || cap(b) != n || !isAligned(b) {
+			t.Errorf("alignedBuffer(%d): len %d cap %d aligned %v", n, len(b), cap(b), isAligned(b))
+		}
 	}
 }
 

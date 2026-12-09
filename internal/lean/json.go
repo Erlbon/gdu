@@ -14,6 +14,9 @@ type Header struct {
 	// Source says how the tree was scanned ("mft" or "walk"); it is written
 	// as ianitor_source, which other readers ignore.
 	Source string
+	// Types are the disk usage and number of files by extension, written as
+	// ianitor_types: {".mp4":[dsize,count],...} in this order.
+	Types []TypeTotal
 }
 
 // WriteJSON writes the tree below root, finished with Finish, as gdu and ncdu
@@ -35,6 +38,21 @@ func WriteJSON(w io.Writer, root *Dir, rootPath string, h Header) error {
 	if h.Source != "" {
 		b = append(b, `,"ianitor_source":`...)
 		b = appendString(b, h.Source)
+	}
+	if h.Types != nil {
+		b = append(b, `,"ianitor_types":{`...)
+		for i, t := range h.Types {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = appendString(b, t.Ext)
+			b = append(b, ":["...)
+			b = strconv.AppendInt(b, t.Dsize, 10)
+			b = append(b, ',')
+			b = strconv.AppendInt(b, t.Count, 10)
+			b = append(b, ']')
+		}
+		b = append(b, '}')
 	}
 	b = append(b, "},\n"...)
 	jw.flush(b)
