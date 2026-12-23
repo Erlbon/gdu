@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dundee/gdu/v6/internal/testdev"
@@ -81,12 +82,13 @@ func TestIanitorIsTheLeanExport(t *testing.T) {
 	root := leanTestDir(t)
 	outFile := filepath.Join(t.TempDir(), "ianitor.json")
 	// the Ianitor GUI passes -n and -p as well, so they must stay accepted
-	_, err := runApp(&Flags{
+	output, err := runApp(&Flags{
 		LogFile: "/dev/null", OutputFile: outFile, Ianitor: true, Mft: mftOff,
 		IgnoreDirs: []string{filepath.Join(root, "ignored")}, MinDirSize: "0",
 		NonInteractive: true, NoProgress: true,
 	}, []string{root}, false, testdev.DevicesInfoGetterMock{})
 	require.NoError(t, err)
+	assert.Empty(t, output, "-p leaves the progress lines out")
 	content, err := os.ReadFile(outFile)
 	require.NoError(t, err)
 	var report []any
@@ -96,6 +98,26 @@ func TestIanitorIsTheLeanExport(t *testing.T) {
 	top := report[3].([]any)
 	// --min-dir-size 0 keeps the folder sub
 	assert.Len(t, top, 4, "header, lump, big.bin and sub")
+}
+
+func TestIanitorSaysHowMuchItHasCounted(t *testing.T) {
+	root := leanTestDir(t)
+	outFile := filepath.Join(t.TempDir(), "ianitor.json")
+	output, err := runApp(&Flags{
+		LogFile: "/dev/null", OutputFile: outFile, Ianitor: true, Mft: mftOff,
+		IgnoreDirs: []string{filepath.Join(root, "ignored")}, NonInteractive: true,
+	}, []string{root}, false, testdev.DevicesInfoGetterMock{})
+	require.NoError(t, err)
+
+	lines := strings.Split(output, "\n")
+	var last map[string]int64
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &last))
+	content, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	var report []any
+	require.NoError(t, json.Unmarshal(content, &report))
+	header := report[3].([]any)[0].(map[string]any)
+	assert.Equal(t, header["gdu_dsize"], float64(last["counted"]), "the last line is the whole")
 }
 
 func TestLeanFlagsAreChecked(t *testing.T) {

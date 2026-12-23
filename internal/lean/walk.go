@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // IgnoreDir reports whether the directory name at path is left out of a walk.
@@ -13,10 +14,11 @@ type IgnoreDir func(name, path string) bool
 // Walk scans the directory at root with the ordinary folder walk, several
 // directories at once, and returns its lean tree, not yet finished (see
 // Finish). Every file is also counted by extension into types, when it is
-// not nil. Symbolic links and junctions are counted as the links they are,
-// never followed. A directory that cannot be read is kept with ReadError
-// set; only when root itself cannot be read does Walk fail.
-func Walk(root string, opts Options, ignore IgnoreDir, types *Types) (*Dir, error) {
+// not nil, and the disk usage is added to counted while the walk runs, so
+// that it can be said how far it is. Symbolic links and junctions are counted
+// as the links they are, never followed. A directory that cannot be read is
+// kept with ReadError set; only when root itself cannot be read does Walk fail.
+func Walk(root string, opts Options, ignore IgnoreDir, types *Types, counted *atomic.Int64) (*Dir, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil && len(entries) == 0 {
 		return nil, err
@@ -27,6 +29,7 @@ func Walk(root string, opts Options, ignore IgnoreDir, types *Types) (*Dir, erro
 		ignore:   ignore,
 		sem:      make(chan struct{}, limit),
 		links:    newLinkSet(),
+		counted:  counted,
 		counting: types != nil,
 		free:     make(chan *Types, limit+1),
 	}
@@ -43,11 +46,12 @@ func Walk(root string, opts Options, ignore IgnoreDir, types *Types) (*Dir, erro
 }
 
 type walker struct {
-	opts   Options
-	ignore IgnoreDir
-	sem    chan struct{}
-	wg     sync.WaitGroup
-	links  *linkSet
+	opts    Options
+	ignore  IgnoreDir
+	sem     chan struct{}
+	wg      sync.WaitGroup
+	links   *linkSet
+	counted *atomic.Int64
 
 	// the type counts: one per goroutine walking at a time, handed from
 	// goroutine to goroutine through free, and merged when all are done
@@ -89,6 +93,7 @@ func (w *walker) walk(d *Dir, path string, types *Types) {
 // here.
 func (w *walker) fill(d *Dir, path string, entries []os.DirEntry, types *Types) {
 	var subdirs []string
+	var usage int64
 	for _, e := range entries {
 		name := e.Name()
 		full := filepath.Join(path, name)
@@ -110,10 +115,12 @@ func (w *walker) fill(d *Dir, path string, entries []os.DirEntry, types *Types) 
 			continue
 		}
 		d.Add(w.opts, e.Name, asize, dsize)
+		usage += dsize
 		if types != nil {
 			types.AddName(name, dsize)
 		}
 	}
+	w.counted.Add(usage)
 	for i, sub := range d.Dirs {
 		select {
 		case w.sem <- struct{}{}:

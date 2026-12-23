@@ -10,7 +10,11 @@ tree of every file, and the JSON is written as the tree is walked.
 
 `--ianitor` is the export Ianitor's disk space GUI reads: `--lean --mft auto
 --min-file-size 1M --min-dir-size 1M`, with the file types in the meta. Flags
-given with it still apply.
+given with it still apply. While it walks the folders it writes the disk usage counted
+so far to the standard output, twice a second, as a line `{"counted":N}` (bytes), which
+a program can hold against the used space of the drive to show how far the walk is.
+`--no-progress` leaves these lines out; so do `-o -` and the file table scan, which
+takes seconds.
 
 On Windows, `--mft auto` (the default) reads the NTFS file table (`$MFT`) straight
 from the volume instead of walking the folders, which is several times faster.
