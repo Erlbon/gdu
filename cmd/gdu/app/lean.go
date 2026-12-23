@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dundee/gdu/v6/build"
@@ -149,7 +151,13 @@ func (a *App) runLean(paths []string, s *config.Settings) error {
 	}
 
 	started := time.Now()
-	root, types, source, err := scanLean(path, a.Flags.Mft, opts.files, s)
+	var counted atomic.Int64
+	stopProgress := func() {}
+	if a.Flags.Ianitor && !a.Flags.NoProgress && file != nil {
+		stopProgress = writeLeanProgress(a.Writer, &counted)
+	}
+	root, types, source, err := scanLean(path, a.Flags.Mft, opts.files, s, &counted)
+	stopProgress()
 	if err != nil {
 		return fmt.Errorf("scanning dir: %w", err)
 	}
@@ -168,10 +176,43 @@ func (a *App) runLean(paths []string, s *config.Settings) error {
 	return err
 }
 
+// writeLeanProgress writes the disk usage counted so far to w as a JSON line,
+// twice a second and once more when the returned function stops it. Nothing is
+// written while nothing is counted, as when the file table is read.
+func writeLeanProgress(w io.Writer, counted *atomic.Int64) (stop func()) {
+	write := func() {
+		if n := counted.Load(); n > 0 {
+			fmt.Fprintf(w, "{\"counted\":%d}\n", n)
+		}
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				write()
+			case <-done:
+				write()
+				return
+			}
+		}
+	})
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
 // scanLean scans path with the file table where mode allows and it can be
-// read, and otherwise with the folder walk. It returns the tree, the files
-// counted by extension, and which of the two scans it used.
-func scanLean(path, mode string, opts lean.Options, s *config.Settings) (*lean.Dir, *lean.Types, string, error) {
+// read, and otherwise with the folder walk, which adds up what it has counted
+// so far in counted. It returns the tree, the files counted by extension, and
+// which of the two scans it used.
+func scanLean(
+	path, mode string, opts lean.Options, s *config.Settings, counted *atomic.Int64,
+) (*lean.Dir, *lean.Types, string, error) {
 	if mode != mftOff {
 		root, types, err := scanMft(path, opts, s)
 		if err == nil {
@@ -184,7 +225,7 @@ func scanLean(path, mode string, opts lean.Options, s *config.Settings) (*lean.D
 	}
 	ignore := common.NewUI(nil, s).CreateIgnoreFunc()
 	types := lean.NewTypes()
-	root, err := lean.Walk(path, opts, lean.IgnoreDir(ignore), types)
+	root, err := lean.Walk(path, opts, lean.IgnoreDir(ignore), types, counted)
 	return root, types, "walk", err
 }
 

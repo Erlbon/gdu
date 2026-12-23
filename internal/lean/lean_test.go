@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dundee/gdu/v6/internal/lean"
@@ -184,11 +185,15 @@ func TestWalk(t *testing.T) {
 
 	ignore := func(name, _ string) bool { return name == "skipped" }
 	types := lean.NewTypes()
-	d, err := lean.Walk(root, lean.Options{MinFileSize: mib}, ignore, types)
+	var counted atomic.Int64
+	d, err := lean.Walk(root, lean.Options{MinFileSize: mib}, ignore, types, &counted)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lean.Finish(d)
+	if counted.Load() != d.Dsize {
+		t.Errorf("counted %d, want the whole tree's %d", counted.Load(), d.Dsize)
+	}
 
 	gotTypes := map[string]int64{}
 	for _, tt := range types.Top(50) {
@@ -218,7 +223,7 @@ func TestWalk(t *testing.T) {
 }
 
 func TestWalkMissingRoot(t *testing.T) {
-	if _, err := lean.Walk(filepath.Join(t.TempDir(), "missing"), lean.Options{}, nil, nil); err == nil {
+	if _, err := lean.Walk(filepath.Join(t.TempDir(), "missing"), lean.Options{}, nil, nil, new(atomic.Int64)); err == nil {
 		t.Error("a missing root was walked")
 	}
 }
